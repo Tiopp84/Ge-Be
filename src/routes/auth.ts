@@ -3,7 +3,11 @@ import { Router } from "express";
 import { z } from "zod";
 import { env } from "../config/env";
 import { logger } from "../lib/logger";
-import { revokeSupabaseSession, supabaseAuth } from "../lib/supabase-auth";
+import {
+  revokeSupabaseSession,
+  supabaseAuth,
+  updateSupabaseUserPassword,
+} from "../lib/supabase-auth";
 import { requireAdmin, requireAuth, userRole } from "../middleware/auth";
 
 const PASSWORD_MIN_LENGTH = 8;
@@ -21,6 +25,20 @@ const registerSchema = z.object({
 
 const refreshSchema = z.object({
   refreshToken: z.string().min(1),
+});
+
+const forgotPasswordSchema = z.object({
+  email: z.string().trim().email(),
+});
+
+const resetPasswordSchema = z.object({
+  accessToken: z.string().min(1),
+  newPassword: z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_LENGTH),
+});
+
+const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1).max(200),
+  newPassword: z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_LENGTH),
 });
 
 function serializeUser(user: User) {
@@ -425,4 +443,243 @@ authRouter.get("/me", requireAuth, (_request, response) => {
 
 authRouter.get("/admin-check", requireAuth, requireAdmin, (_request, response) => {
   response.json({ ok: true, role: "admin" });
+});
+
+/**
+ * Yêu cầu gửi email đặt lại mật khẩu.
+ */
+authRouter.post("/forgot-password", async (request, response, next) => {
+  if (!supabaseAuth) {
+    response.status(503).json({
+      error: {
+        code: "auth_not_configured",
+        message: "Supabase Auth chưa được cấu hình.",
+      },
+    });
+    return;
+  }
+
+  try {
+    const input = forgotPasswordSchema.parse(request.body);
+    const requestOrigin = request.header("origin")?.replace(/\/+$/u, "");
+    const safeOrigin =
+      env.appPublicUrl ??
+      (requestOrigin && env.corsOrigins.includes(requestOrigin) ? requestOrigin : null);
+
+    const { error } = await supabaseAuth.auth.resetPasswordForEmail(
+      input.email,
+      safeOrigin ? { redirectTo: `${safeOrigin}/reset-password` } : undefined,
+    );
+
+    if (error) {
+      logger.warn(
+        { code: error.code ?? "unknown", status: error.status ?? null },
+        "auth forgot-password rejected",
+      );
+
+      if (error.status === 429) {
+        const isEmailLimit = error.code === "over_email_send_rate_limit";
+        response.setHeader("Retry-After", isEmailLimit ? "3600" : "60");
+        response.status(429).json({
+          error: {
+            code: isEmailLimit ? "email_rate_limited" : "rate_limited",
+            message: isEmailLimit
+              ? "Supabase đã đạt giới hạn gửi email mặc định (2 email/giờ). Vui lòng thử lại sau hoặc cấu hình SMTP riêng."
+              : "Bạn đã gửi quá nhiều yêu cầu. Vui lòng thử lại sau ít phút.",
+          },
+        });
+        return;
+      }
+
+      if (error.status && error.status >= 500) {
+        response.status(503).json({
+          error: {
+            code: "auth_unavailable",
+            message: "Không kết nối được dịch vụ gửi email. Vui lòng thử lại sau.",
+          },
+        });
+        return;
+      }
+    }
+
+    response.json({
+      ok: true,
+      message:
+        "Nếu email đã được đăng ký trong hệ thống, hướng dẫn đặt lại mật khẩu đã được gửi tới hộp thư của bạn.",
+    });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      next(error);
+      return;
+    }
+    logger.error({ err: error }, "auth forgot-password failed");
+    response.status(503).json({
+      error: {
+        code: "auth_unavailable",
+        message: "Không gửi được yêu cầu đặt lại mật khẩu. Vui lòng thử lại sau.",
+      },
+    });
+  }
+});
+
+/**
+ * Đặt lại mật khẩu mới bằng recovery access token từ link email.
+ */
+authRouter.post("/reset-password", async (request, response, next) => {
+  if (!supabaseAuth) {
+    response.status(503).json({
+      error: {
+        code: "auth_not_configured",
+        message: "Supabase Auth chưa được cấu hình.",
+      },
+    });
+    return;
+  }
+
+  try {
+    const input = resetPasswordSchema.parse(request.body);
+    const result = await updateSupabaseUserPassword(input.accessToken, input.newPassword);
+
+    if (!result.ok) {
+      if (result.code === "same_password") {
+        response.status(400).json({
+          error: {
+            code: "same_password",
+            message: "Mật khẩu mới phải khác mật khẩu cũ.",
+          },
+        });
+        return;
+      }
+
+      if (result.code === "weak_password") {
+        response.status(400).json({
+          error: {
+            code: "weak_password",
+            message: `Mật khẩu mới chưa đủ mạnh. Dùng ít nhất ${PASSWORD_MIN_LENGTH} ký tự.`,
+          },
+        });
+        return;
+      }
+
+      if (result.status === 401 || result.status === 403 || result.status === 400) {
+        response.status(400).json({
+          error: {
+            code: "invalid_recovery_token",
+            message: "Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn. Hãy gửi yêu cầu mới.",
+          },
+        });
+        return;
+      }
+
+      response.status(503).json({
+        error: {
+          code: "auth_unavailable",
+          message: "Không cập nhật được mật khẩu. Vui lòng thử lại sau.",
+        },
+      });
+      return;
+    }
+
+    response.json({ ok: true, message: "Đặt lại mật khẩu thành công." });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      next(error);
+      return;
+    }
+    logger.error({ err: error }, "auth reset-password failed");
+    response.status(503).json({
+      error: {
+        code: "auth_unavailable",
+        message: "Không cập nhật được mật khẩu. Vui lòng thử lại sau.",
+      },
+    });
+  }
+});
+
+/**
+ * Đổi mật khẩu cho người dùng đang đăng nhập.
+ */
+authRouter.post("/change-password", requireAuth, async (request, response, next) => {
+  if (!supabaseAuth) {
+    response.status(503).json({
+      error: {
+        code: "auth_not_configured",
+        message: "Supabase Auth chưa được cấu hình.",
+      },
+    });
+    return;
+  }
+
+  const user = response.locals.authUser as User | undefined;
+  if (!user?.email) {
+    response.status(400).json({
+      error: {
+        code: "missing_email",
+        message: "Tài khoản không có email để xác minh mật khẩu.",
+      },
+    });
+    return;
+  }
+
+  try {
+    const input = changePasswordSchema.parse(request.body);
+
+    if (input.currentPassword === input.newPassword) {
+      response.status(400).json({
+        error: {
+          code: "same_password",
+          message: "Mật khẩu mới phải khác mật khẩu hiện tại.",
+        },
+      });
+      return;
+    }
+
+    const { data: verifyData, error: verifyError } =
+      await supabaseAuth.auth.signInWithPassword({
+        email: user.email,
+        password: input.currentPassword,
+      });
+
+    if (verifyError || !verifyData.session) {
+      response.status(400).json({
+        error: {
+          code: "invalid_current_password",
+          message: "Mật khẩu hiện tại không đúng.",
+        },
+      });
+      return;
+    }
+
+    const result = await updateSupabaseUserPassword(
+      verifyData.session.access_token,
+      input.newPassword,
+    );
+
+    if (!result.ok) {
+      response.status(result.status >= 400 && result.status < 500 ? 400 : 503).json({
+        error: {
+          code: result.code ?? "change_password_failed",
+          message:
+            result.code === "weak_password"
+              ? `Mật khẩu mới chưa đủ mạnh. Dùng ít nhất ${PASSWORD_MIN_LENGTH} ký tự.`
+              : "Không đổi được mật khẩu. Vui lòng thử lại.",
+        },
+      });
+      return;
+    }
+
+    response.json({ ok: true, message: "Đổi mật khẩu thành công." });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      next(error);
+      return;
+    }
+    logger.error({ err: error }, "auth change-password failed");
+    response.status(503).json({
+      error: {
+        code: "auth_unavailable",
+        message: "Không đổi được mật khẩu. Vui lòng thử lại sau.",
+      },
+    });
+  }
 });

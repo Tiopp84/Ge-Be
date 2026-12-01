@@ -40,3 +40,37 @@ export async function revokeSupabaseSession(accessToken: string) {
 
   return { ok: response.ok, status: response.status };
 }
+
+/**
+ * Cập nhật mật khẩu cho user đang có access token hợp lệ (session hoặc recovery token).
+ */
+export async function updateSupabaseUserPassword(
+  accessToken: string,
+  newPassword: string,
+): Promise<{ ok: boolean; status: number; code?: string; message?: string }> {
+  if (!env.SUPABASE_URL || !env.SUPABASE_ANON_KEY) {
+    return { ok: false, status: 0, message: "Supabase Auth chưa được cấu hình." };
+  }
+
+  const baseUrl = env.SUPABASE_URL.replace(/\/+$/u, "");
+  const response = await fetch(`${baseUrl}/auth/v1/user`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      apikey: env.SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ password: newPassword }),
+  });
+
+  const payload = (await response.json().catch(() => null)) as
+    | { error_code?: string; code?: string; msg?: string; message?: string }
+    | null;
+
+  return {
+    ok: response.ok,
+    status: response.status,
+    code: payload?.error_code ?? payload?.code,
+    message: payload?.msg ?? payload?.message,
+  };
+}

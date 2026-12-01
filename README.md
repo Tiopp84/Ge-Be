@@ -19,6 +19,18 @@ npm run dev
 
 Mặc định API chạy ở `http://localhost:4000`.
 
+### CORS khi mở FE từ máy khác
+
+Nếu FE được mở bằng IP LAN/Tailscale, thêm origin đó vào `CORS_ORIGINS` trong
+`be/.env`, ví dụ:
+
+```bash
+CORS_ORIGINS=http://localhost:3000,http://192.168.1.10:3000,http://100.x.y.z:3000
+```
+
+Sau đó khởi động lại backend. Backend listen trên `0.0.0.0:4000` nên thiết bị
+khác trong cùng mạng/Tailscale gọi được nếu firewall cho phép.
+
 ## Scripts
 
 ```bash
@@ -55,6 +67,9 @@ POST /v1/auth/register { email, password }
 POST /v1/auth/login    { email, password }
 POST /v1/auth/refresh  { refreshToken }
 POST /v1/auth/logout   Authorization: Bearer <access-token>
+POST /v1/auth/forgot-password { email }
+POST /v1/auth/reset-password  { accessToken, newPassword }
+POST /v1/auth/change-password { currentPassword, newPassword }   Bearer <access-token>
 GET  /v1/auth/me       Authorization: Bearer <access-token>
 ```
 
@@ -176,3 +191,39 @@ Khi có bảng `profiles`, có thể chuyển role sang `profiles.role` và dùn
 - Service role key chỉ nằm ở server, không gửi xuống frontend.
 - Đã có auth (login, register, refresh, logout) và role admin; chưa có
   import/publish — sẽ bổ sung theo `docs/implementation-plan.md`.
+
+## Quên & đổi mật khẩu
+
+### Quên mật khẩu
+
+```text
+POST /v1/auth/forgot-password { email }
+```
+
+- Luôn trả `200` với thông báo chung, kể cả khi email chưa tồn tại (chống dò tài khoản).
+- Backend gọi Supabase `resetPasswordForEmail` với `redirectTo = ${APP_PUBLIC_URL}/reset-password`,
+  hoặc dùng `Origin` của request nếu origin đó nằm trong `CORS_ORIGINS`, hoặc để Supabase dùng Site URL.
+- Bắt buộc cấu hình trong Supabase Dashboard → **Authentication → URL Configuration**:
+  thêm `http://localhost:3000/reset-password` (và domain FE khi deploy) vào **Redirect URLs**.
+- Giới hạn email mặc định của Supabase là **2 email/giờ**; vượt hạn trả `429 email_rate_limited`
+  kèm `Retry-After: 3600`. Production cần custom SMTP.
+
+### Đặt lại mật khẩu
+
+```text
+POST /v1/auth/reset-password { accessToken, newPassword }
+```
+
+- FE đọc `access_token` từ hash của link email (`#access_token=...&type=recovery`) rồi gửi lên BE.
+- Mật khẩu mới 8–72 ký tự; token hết hạn/không hợp lệ trả `400 invalid_recovery_token`.
+
+### Đổi mật khẩu (đang đăng nhập)
+
+```text
+POST /v1/auth/change-password { currentPassword, newPassword }
+Authorization: Bearer <access-token>
+```
+
+- Backend xác minh `currentPassword` bằng `signInWithPassword` trước khi cập nhật.
+- Sai mật khẩu hiện tại trả `400 invalid_current_password`; mật khẩu mới trùng cũ trả `400 same_password`.
+- Session hiện tại vẫn dùng được sau khi đổi; các session khác không bị thu hồi tự động.
