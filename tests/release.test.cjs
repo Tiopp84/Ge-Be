@@ -25,8 +25,8 @@ test('two Nodaroo deployments keep a single startup file and serve the new revis
     fs.existsSync = p => String(p).includes('.cloudflared-') ? false : original(p);
     global.fetch = () => { throw Error('Network disabled for tunnel fixture'); };
     const listen = require('node:http').Server.prototype.listen;
-    require('node:http').Server.prototype.listen = function () {
-      return listen.call(this, 0, '127.0.0.1', () => process.send(this.address().port));
+    require('node:http').Server.prototype.listen = function (_port, host) {
+      return listen.call(this, 0, host, () => process.send(this.address()));
     };
   `);
   for (const revision of ['a'.repeat(40),'b'.repeat(40)]) {
@@ -39,7 +39,8 @@ test('two Nodaroo deployments keep a single startup file and serve the new revis
       cwd:server,stdio:['ignore','ignore','inherit','ipc'],env:{PATH:process.env.PATH}
     });
     try {
-      const [port] = await once(child,'message',{signal:AbortSignal.timeout(8000)});
+      const [{port, address}] = await once(child,'message',{signal:AbortSignal.timeout(8000)});
+      assert.equal(address, '127.0.0.1', 'Nodaroo must listen on loopback only');
       const res = await fetch('http://127.0.0.1:'+port+'/health',{signal:AbortSignal.timeout(3000)});
       assert.equal(res.status,200);
       assert.equal((await res.json()).revision,revision);

@@ -40,5 +40,7 @@ function start() {
     setTimeout(start, 60000).unref();
   });
 }
+// Only the tunnel in this container should reach Express directly.
+process.env.BIND_HOST = '127.0.0.1';
 require('./ge-be.cjs');
 start();
