@@ -4,8 +4,8 @@ import { logger } from "./lib/logger";
 
 const app = createApp();
 
-const server = app.listen(env.PORT, "0.0.0.0", () => {
-  logger.info({ port: env.PORT, nodeEnv: env.NODE_ENV }, "API listening");
+const server = app.listen(env.PORT, env.BIND_HOST, () => {
+  logger.info({ host: env.BIND_HOST, port: env.PORT, nodeEnv: env.NODE_ENV }, "API listening");
 });
 
 function shutdown(signal: string) {
