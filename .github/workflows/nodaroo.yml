@@ -27,6 +27,7 @@ jobs:
       - run: npm run build
       - run: node --test tests/health.test.cjs
       - run: node --test tests/release.test.cjs
+      - run: python3 tests/test_rollback.py
       - run: bash scripts/package.sh
       - uses: actions/upload-artifact@v4
         with:
@@ -37,7 +38,7 @@ jobs:
     needs: ci
     if: github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.deploy) || (github.event_name == 'push' && vars.AUTO_DEPLOY == 'true'))
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 30
     environment: nodaroo
     concurrency:
       group: nodaroo
