@@ -227,3 +227,5 @@ Authorization: Bearer <access-token>
 - Backend xác minh `currentPassword` bằng `signInWithPassword` trước khi cập nhật.
 - Sai mật khẩu hiện tại trả `400 invalid_current_password`; mật khẩu mới trùng cũ trả `400 same_password`.
 - Session hiện tại vẫn dùng được sau khi đổi; các session khác không bị thu hồi tự động.
+
+[Hướng dẫn CI/CD trên Nodaroo](NODAROO.md)

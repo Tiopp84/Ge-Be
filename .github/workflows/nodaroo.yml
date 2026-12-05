@@ -1,0 +1,53 @@
+name: Ge-Be CI and Nodaroo
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, "ci/**"]
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy this main build to Nodaroo
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: node --test tests/health.test.cjs
+      - run: bash scripts/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ge-be
+          path: ge-be.tar.gz
+          if-no-files-found: error
+  deploy:
+    needs: ci
+    if: github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.deploy) || (github.event_name == 'push' && vars.AUTO_DEPLOY == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment: nodaroo
+    concurrency:
+      group: nodaroo
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ge-be
+      - run: bash scripts/deploy.sh
+        env:
+          PANEL_KEY: ${{ secrets.PANEL_KEY }}
+          SERVER_ID: ${{ vars.SERVER_ID }}
+          HEALTH_URL: ${{ vars.HEALTH_URL }}
