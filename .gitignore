@@ -10,3 +10,6 @@ coverage/
 *.tsbuildinfo
 
 ge-be.tar.gz
+
+.tunnel-token
+.cloudflared-*
