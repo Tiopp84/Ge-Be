@@ -26,4 +26,19 @@ Trong Settings → Environments, tạo nodaroo và giới hạn deployment ở m
 
 PR và push main chạy CI. Để thử CD, vào Actions → Ge-Be CI and Nodaroo → Run workflow, chọn main và bật deploy. Khi chạy thành công, tạo **repository variable** AUTO_DEPLOY=true để tự deploy mỗi lần push main qua CI. Tắt bằng false. Nếu panel không cấp API key hoặc chặn upload, giải nén hay restart, dùng artifact thủ công.
 
-CD cần quyền liệt kê file. Nếu có mục *.js dư ở gốc, job dừng trước khi upload và restart. CD tải bản build qua URL có chữ ký, giải nén ở gốc, restart rồi kiểm tra đúng revision. Launcher, ge-be.cjs và hai file package được thay thế. .env và .tunnel-token được giữ lại. Chỉ rollback bằng artifact theo cấu trúc mới. Với mã cũ, hãy build lại bằng script đóng gói mới. Không tự rollback. Nếu lỗi, xem Console và triển khai lại artifact tốt gần nhất, hoặc revert commit lỗi rồi chạy lại. Dọn archive và thư mục releases cũ sau khi xác nhận bản mới. Không xóa bản đang chạy. Bảo vệ main và rà soát thay đổi workflow trước khi merge.
+## Tự động khôi phục khi deploy lỗi
+
+CD cần quyền đọc, liệt kê, nén, tải xuống, upload, giải nén, đọc trạng thái và start/restart trên panel. Lần cài đầu tiên cần deploy thủ công để có một revision đang hoạt động. Nếu bản hiện tại không qua /health, không khớp launcher hoặc thiếu mã trong releases, job dừng trước khi thay đổi bản chạy.
+
+1. Pipeline lấy SHA đang phục vụ từ /health, giữ releases/<SHA>/dist và tạo archive trên Nodaroo chứa tunnel.js, ge-be.cjs, package.json, package-lock.json. Pipeline kiểm tra danh sách file trong archive trước khi triển khai. Deploy lại đúng SHA đang chạy sẽ bỏ qua restart.
+2. Sau khi giải nén bản mới và restart, job thử tối đa 30 lần, nghỉ 4 giây giữa các lần thử. Panel phải báo running và API phải trả ok, đúng service và SHA trong hai lần liên tiếp. Thời gian thực tế còn phụ thuộc vào độ trễ mạng.
+3. Nếu giải nén, restart hoặc kiểm tra bản mới thất bại, job giải nén archive cũ, start nếu offline hoặc restart nếu đang chạy, rồi kiểm tra SHA cũ qua HTTPS.
+4. Job vẫn đỏ khi đã khôi phục thành công. Xem mục Summary của lần chạy để biết hai SHA, tên archive và kết quả. Sửa lỗi hoặc revert thay đổi trên Git trước khi deploy tiếp. Chạy python3 tests/test_rollback.py để mô phỏng các nhánh lỗi mà không gọi production.
+
+### Nếu không xác minh được rollback
+
+Mở Nodaroo Console, kiểm tra trạng thái Tunnel và /health. Nếu cần, dừng server, giải nén archive ghi trong Summary ngay ở thư mục gốc, kiểm tra releases/<SHA cũ>/dist/index.js còn tồn tại, giữ Main File là tunnel.js rồi Start. So sánh revision với SHA cũ. Nếu mất thư mục release, lấy artifact tương ứng từ GitHub Actions. Tắt AUTO_DEPLOY trong lúc điều tra nếu cần.
+
+Không xóa archive hoặc thư mục release đang dùng hay cần để khôi phục. Dọn bản cũ định kỳ theo dung lượng. Bản sao cùng máy không bảo vệ khi mất ổ đĩa. Panel chạy npm install lại khi start nên vẫn cần registry nếu thiếu gói. Rollback không hoàn tác dữ liệu, migration Supabase, cấu hình ngoài archive hay lịch sử Git. Dùng migration tương thích cả hai phiên bản.
+
+Đây là kiểm tra trong lúc deploy. Lỗi nghiệp vụ, lỗi xảy ra sau khi job kết thúc, hủy workflow, hết thời gian hoặc mất kết nối panel có thể cần can thiệp thủ công. Một container vẫn có downtime khi restart. Bảo vệ main và rà soát workflow trước khi merge.
